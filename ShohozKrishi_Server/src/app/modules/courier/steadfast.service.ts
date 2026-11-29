@@ -25,7 +25,7 @@ const headers = () => ({
 });
 
 export interface CreateConsignmentInput {
-    invoice: string;          // unique per parcel: order ID + package id tail (e.g. SK-0050-ab12c; older orders KM-0001-ab12c)
+    invoice: string;          // unique per parcel: order ID + package id tail + SKU×qty (e.g. SK-0050-ab12c-P0001x1_P0002x2)
     recipientName: string;
     recipientPhone: string;   // 11-digit BD number
     recipientAddress: string;

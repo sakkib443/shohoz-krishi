@@ -94,6 +94,7 @@ interface OrderPackage {
     courierStatus?: string;
     courierBookedAt?: string;
     courierAttemptAt?: string;
+    itemIds?: string[];
 }
 
 // An order may still be corrected while it is one of these and no parcel has gone to the
@@ -124,6 +125,7 @@ interface CourierOrder {
     note?: string;
     shippingAddress?: { fullName?: string; phone?: string; address?: string; area?: string; city?: string; postalCode?: string };
     packages?: { _id: string }[];
+    items?: { _id?: string; sku?: string; quantity: number }[];
 }
 
 // Steadfast's public tracking page — the code must be pasted there; there is no verified deep-link format.
@@ -146,12 +148,26 @@ function codFor(order: CourierOrder, pkg: { _id: string; subtotal: number }): nu
     return Math.max(0, pkg.subtotal + adjustment);
 }
 
+// Mirrors buildInvoice() in courier.service.ts: order ID + package id tail, then each SKU
+// in the parcel with its quantity (SK-0239-40d6a-P0001x1_P0002x2).
+function steadfastInvoice(order: CourierOrder, pkg: OrderPackage): string {
+    const base = `${order.orderId}-${String(pkg._id).slice(-5)}`;
+    const ids = new Set((pkg.itemIds || []).map(String));
+    const qtyBySku = new Map<string, number>();
+    for (const it of (order.items || []).filter((it) => ids.has(String(it._id)))) {
+        const sku = String(it.sku || '').toUpperCase().replace(/[^A-Z0-9-]/g, '') || 'NOSKU';
+        qtyBySku.set(sku, (qtyBySku.get(sku) || 0) + Number(it.quantity || 0));
+    }
+    const lines = [...qtyBySku].map(([sku, qty]) => `${sku}x${qty}`).join('_');
+    return lines ? `${base}-${lines}` : base;
+}
+
 // What bookPackageCore() in courier.service.ts sends to Steadfast, rebuilt the same way,
 // so the confirmation shows exactly what will go out.
 function steadfastPayload(order: CourierOrder, pkg: OrderPackage) {
     const a = order.shippingAddress || {};
     return {
-        invoice: `${order.orderId}-${String(pkg._id).slice(-5)}`,
+        invoice: steadfastInvoice(order, pkg),
         recipientName: a.fullName || '',
         recipientPhone: (a.phone || '').replace(/\D/g, '').slice(-11),
         recipientAddress: [a.address, a.area, a.city, a.postalCode].filter(Boolean).join(', '),

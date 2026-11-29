@@ -36,6 +36,26 @@ function codFor(order: any, pkg: any): number {
     return Math.max(0, pkg.subtotal + adjustment);
 }
 
+// The parcel's own part of a Steadfast invoice: order ID + package id tail (SK-0239-40d6a).
+const invoiceBase = (order: any, pkg: any) => `${order.orderId}-${String(pkg._id).slice(-5)}`;
+
+// The invoice sent to Steadfast: the base, then each SKU in this parcel with its
+// quantity, for the client's own records (SK-0239-40d6a-P0001x1_P0002x2). Built from
+// the SKUs saved on the order, so every attempt for a parcel sends the same string.
+// A line with no SKU (orders from before SKUs were saved) shows as NOSKU.
+function buildInvoice(order: any, pkg: any): string {
+    const ids = new Set((pkg.itemIds || []).map((x: any) => String(x)));
+    const items = (order.items || []).filter((it: any) => ids.has(String(it._id)));
+    const qtyBySku = new Map<string, number>();
+    for (const it of items) {
+        // Capitals, digits and dashes only: "_" and a small "x" join the parts.
+        const sku = String(it.sku || '').toUpperCase().replace(/[^A-Z0-9-]/g, '') || 'NOSKU';
+        qtyBySku.set(sku, (qtyBySku.get(sku) || 0) + Number(it.quantity || 0));
+    }
+    const lines = [...qtyBySku].map(([sku, qty]) => `${sku}x${qty}`).join('_');
+    return lines ? `${invoiceBase(order, pkg)}-${lines}` : invoiceBase(order, pkg);
+}
+
 // ── Core booking on an ALREADY-LOADED order doc (no save) ────────────
 // Throws on any precondition failure so callers can report per-package errors.
 async function bookPackageCore(order: any, packageId: string) {
@@ -52,14 +72,18 @@ async function bookPackageCore(order: any, packageId: string) {
     const codChargeBps = await getCodChargeBps();
 
     // The same invoice on every attempt, so Steadfast can be asked about it later.
-    const invoice = `${order.orderId}-${String(pkg._id).slice(-5)}`;
+    const invoice = buildInvoice(order, pkg);
 
     // An earlier send never got an answer. Steadfast may still have created the
-    // parcel, and sending again would book a second pickup — ask first.
+    // parcel, and sending again would book a second pickup — ask first. A send from
+    // before the SKUs joined the invoice used the base alone, so that is asked too.
     if (pkg.courierAttemptAt) {
-        let existing: { found: boolean; deliveryStatus: string };
+        let existing: { found: boolean; deliveryStatus: string } = { found: false, deliveryStatus: '' };
         try {
-            existing = await SteadfastService.findByInvoice(invoice);
+            for (const inv of new Set([invoice, invoiceBase(order, pkg)])) {
+                existing = await SteadfastService.findByInvoice(inv);
+                if (existing.found) break;
+            }
         } catch {
             throw new AppError(502, `An earlier send for invoice ${invoice} did not finish, and Steadfast could not be reached to check whether it went through. Try again in a moment.`);
         }
@@ -468,7 +492,8 @@ const CourierService = {
 
         const pkg: any = cid
             ? order.packages.find((p: any) => String(p.consignmentId) === String(cid))
-            : order.packages.find((p: any) => `${order.orderId}-${String(p._id).slice(-5)}` === invoice);
+            // The invoice may carry SKUs after the base (SK-0239-40d6a-P0001x1): match the base.
+            : order.packages.find((p: any) => invoice === invoiceBase(order, p) || invoice.startsWith(`${invoiceBase(order, p)}-`));
         if (!pkg) return { matched: false };
 
         pkg.courierStatus = raw;
